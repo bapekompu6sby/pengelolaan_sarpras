@@ -363,12 +363,28 @@
         fillSel('m_start', 0, 59, 1);
         fillSel('m_end', 0, 59, 1);
 
+        function resetAvailabilityState() {
+            const bookBtn = document.getElementById('createTransactionBtn');
+            const resultDiv = document.getElementById('availabilityResult');
+            if (bookBtn) bookBtn.disabled = true;
+            if (resultDiv) resultDiv.innerHTML = '';
+        }
+
         function syncHidden() {
-            jam_start.value = `${h_start.value}:${m_start.value}`;
-            jam_end.value = `${h_end.value}:${m_end.value}`;
+            const propType = (document.getElementById('property_type')?.value || '').toLowerCase();
+            if (propType === 'fasilitas') {
+                jam_start.value = `${h_start.value}:${m_start.value}`;
+                jam_end.value = `${h_end.value}:${m_end.value}`;
+            } else {
+                jam_start.value = '';
+                jam_end.value = '';
+            }
         }
         ['h_start', 'm_start', 'h_end', 'm_end'].forEach(id => {
-            document.getElementById(id).addEventListener('change', syncHidden);
+            document.getElementById(id).addEventListener('change', () => {
+                syncHidden();
+                resetAvailabilityState();
+            });
         });
         syncHidden();
     </script>
@@ -431,32 +447,36 @@
             const venueId = document.getElementById('venue').value;
             const startDate = document.getElementById('start').value;
             const endDate = document.getElementById('end').value;
-            const unit = document.getElementById('ordered_unit').value;
+            const unit = parseInt(document.getElementById('ordered_unit').value, 10);
             const bookBtn = document.getElementById('createTransactionBtn');
-            const propertyType = document.getElementById('property_type')?.value || null;
-            const jamStart = document.getElementById('jam_start')?.value || null;
-            const jamEnd = document.getElementById('jam_end')?.value || null;
+            const propertyType = (document.getElementById('property_type')?.value || '').toLowerCase();
+            const isFasilitas = propertyType === 'fasilitas';
+
+            // Pastikan hidden input jam tersinkron sesuai tipe properti
+            syncHidden();
+
+            const jamStart = isFasilitas ? (document.getElementById('jam_start')?.value || null) : null;
+            const jamEnd = isFasilitas ? (document.getElementById('jam_end')?.value || null) : null;
             const resultDiv = document.getElementById('availabilityResult');
 
+            // Reset tombol sebelum pengecekan baru
+            bookBtn.disabled = true;
+
             // 🧱 Validasi dasar
-            if (!venueId || !startDate || !endDate) {
-                alert('Pilih tanggal, ruangan, dan jumlah terlebih dahulu.');
+            if (!venueId || !startDate || !endDate || isNaN(unit) || unit < 1) {
+                alert('Pilih tanggal, ruangan, dan jumlah unit (minimal 1) terlebih dahulu.');
                 return;
             }
 
-            // ⏰ Tambahan validasi khusus fasilitas
-            // if (propertyType === 'fasilitas') {
-            //     if (!jamStart || !jamEnd) {
-            //         alert('Untuk tipe fasilitas, jam mulai dan jam selesai wajib diisi!');
-            //         return;
-            //     }
-            //     if (jamEnd <= jamStart) {
-            //         alert('Jam selesai harus lebih besar dari jam mulai!');
-            //         return;
-            //     }
-            // }
+            if (endDate < startDate) {
+                resultDiv.innerHTML = `
+                <span class="text-danger">
+                    ⛔ Tanggal selesai harus sama dengan atau setelah tanggal mulai.
+                </span>`;
+                return;
+            }
 
-            if (propertyType === 'fasilitas') {
+            if (isFasilitas) {
                 if (!jamStart || !jamEnd) {
                     alert('Untuk tipe fasilitas, jam mulai dan jam selesai wajib diisi!');
                     return;
@@ -474,19 +494,17 @@
                     (24 * 60 - startTotal) + endTotal;
 
                 if (durasi <= 0) {
-                    alert('Jam selesai harus lebih besar dari jam mulai!');
+                    alert('Jam selesai tidak boleh sama dengan jam mulai!');
                     return;
                 }
-
-
             }
-
 
             // 🚀 Kirim data ke backend
             fetch("{{ route('properties.check') }}", {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
+                        'Accept': 'application/json',
                         'X-CSRF-TOKEN': "{{ csrf_token() }}"
                     },
                     body: JSON.stringify({
@@ -499,19 +517,25 @@
                         property_type: propertyType
                     })
                 })
-                .then(res => res.json())
+                .then(async res => {
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        const firstErr = data?.errors ? Object.values(data.errors).flat()[0] : null;
+                        throw new Error(firstErr || data?.message || 'Gagal mengecek ketersediaan.');
+                    }
+                    return data;
+                })
                 .then(data => {
-                    console.log('Response:', data);
                     if (data.available) {
                         resultDiv.innerHTML = `
                 <span class="text-success">
-                    ✅ ${data.avail_count} ${propertyType === 'fasilitas' ? 'slot waktu' : 'ruangan'} tersedia!
+                    ✅ ${data.avail_count} ${isFasilitas ? 'slot waktu' : 'ruangan'} tersedia!
                 </span>`;
                         bookBtn.disabled = false;
                     } else {
                         resultDiv.innerHTML = `
                 <span class="text-danger">
-                    ⛔ Tidak tersedia${propertyType === 'fasilitas' ? ' pada jam tersebut' : ' di tanggal ini'}.
+                    ⛔ Tidak tersedia${isFasilitas ? ' pada jam tersebut' : ' di tanggal ini'}.
                     (${data.avail_count} unit tersisa)
                 </span>`;
                         bookBtn.disabled = true;
@@ -519,7 +543,11 @@
                 })
                 .catch(err => {
                     console.error('Error checking availability:', err);
-                    alert('Terjadi kesalahan saat mengecek ketersediaan.');
+                    resultDiv.innerHTML = `
+                <span class="text-danger">
+                    ⛔ ${err.message || 'Terjadi kesalahan saat mengecek ketersediaan.'}
+                </span>`;
+                    bookBtn.disabled = true;
                 });
         });
     </script>
@@ -625,14 +653,17 @@
 
         }
 
-        // Pasang event listener pada input yang akan mempengaruhi harga
+        // Pasang event listener pada input yang akan mempengaruhi harga & ketersediaan
         document.getElementById('start').addEventListener('change', () => {
+            resetAvailabilityState();
             if (window.currentPrice) calculateTotal(window.currentPrice);
         });
         document.getElementById('end').addEventListener('change', () => {
+            resetAvailabilityState();
             if (window.currentPrice) calculateTotal(window.currentPrice);
         });
         document.getElementById('ordered_unit').addEventListener('input', () => {
+            resetAvailabilityState();
             if (window.currentPrice) calculateTotal(window.currentPrice);
         });
         document.getElementById('affiliation').addEventListener('change', () => {
@@ -644,6 +675,7 @@
         document.querySelectorAll('.btn-pesan').forEach(button => {
             button.addEventListener('click', function() {
                 const propertyId = this.getAttribute('data-property-id');
+                resetAvailabilityState();
 
                 fetch(`/api/properties/${propertyId}`, {
                         headers: {
@@ -690,6 +722,8 @@
                             // Kalau kamu mau otomatis sembunyikan kalau bukan fasilitas (opsional)
                             jamContainer.classList.toggle('d-none', data.property.type !== 'fasilitas');
                         }
+                        syncHidden();
+                        resetAvailabilityState();
 
                         // Isi data user
                         modal.querySelector('#name').value = data.user.name || '';

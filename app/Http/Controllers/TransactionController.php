@@ -13,6 +13,7 @@ use App\Models\Kamar;
 use App\Models\Properties;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Services\PropertyAvailabilityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
@@ -197,26 +198,18 @@ $$ |      \$$$$$$  |\$$$$$$$ |$$ |  $$ |\$$$$$$$ |\$$$$$$$ |$$ |  $$ |
     // public function check_available_ruangan($start, $end, $property_id) 
     public function check_available_ruangan($start, $end, $property_id)
     {
-        // check url query parameter
-        // dd(request()->all());
-        // $start = request()->start;
-        // $end = request()->end;
-        // $property_id = request()->property_id;
-
         $transactions = Transaction::where('property_id', $property_id)
-            ->where(function ($query) use ($start, $end) {
-                $query->whereBetween('start', [$start, $end])
-                    ->orWhereBetween('end', [$start, $end]);
-            })
+            ->whereIn('status', PropertyAvailabilityService::BLOCKING_STATUSES)
+            ->whereDate('start', '<=', $end)
+            ->whereDate('end', '>=', $start)
             ->get();
 
         return $transactions;
-        // return response()->json($transactions);
     }
 
 
 
-    public function bookingStore(Request $request)
+    public function bookingStore(Request $request, PropertyAvailabilityService $availabilityService)
     {
         $colors = [
             'primary'   => '#0d6efd',
@@ -233,58 +226,106 @@ $$ |      \$$$$$$  |\$$$$$$$ |$$ |  $$ |\$$$$$$$ |\$$$$$$$ |$$ |  $$ |
             'office'         => 'required|string',
             'event'          => 'required|string',
             'start'          => 'required|date',
-            'end'            => 'required|date',
+            'end'            => 'required|date|after_or_equal:start',
             'jam_start'      => 'nullable|date_format:H:i',
-            'jam_end'        => 'nullable|date_format:H:i|after_or_equal:jam_start',
+            'jam_end'        => 'nullable|date_format:H:i',
             'jumlah_peserta' => 'required|integer|min:1',
-            'venue'          => 'required',
+            'venue'          => 'required|integer|exists:properties,id',
             'request_letter' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:4096',
             'description'    => 'nullable|string',
             'phone_number'   => 'nullable|string',
             'email'          => 'nullable|email', // ← penting
             'affiliation'    => 'required|string',
-            'ordered_unit'   => 'required|integer',
-            'total_harga'    => 'required|integer',
+            'ordered_unit'   => 'required|integer|min:1',
+            'total_harga'    => 'required|integer|min:0',
+        ], [
+            'end.after_or_equal' => 'Tanggal selesai harus sama dengan atau setelah tanggal mulai.',
+            'ordered_unit.min'   => 'Jumlah unit minimal 1.',
         ]);
 
-        // Upload bukti bayar (opsional)
-        $paymentReceiptPath = $request->hasFile('payment_receipt')
-            ? $request->file('payment_receipt')->store('uploads/payment_receipt', 'public')
-            : null;
+        $property    = Properties::findOrFail($request->venue);
+        $isFasilitas = strtolower((string) ($property->type ?? '')) === 'fasilitas';
 
-        // Upload surat permohonan (opsional)
-        $requestLetterPath = $request->hasFile('request_letter')
-            ? $request->file('request_letter')->store('uploads/request_letter', 'public')
-            : null;
+        if ($isFasilitas) {
+            $request->validate([
+                'jam_start' => ['required', 'date_format:H:i'],
+                'jam_end'   => ['required', 'date_format:H:i', 'different:jam_start'],
+            ], [
+                'jam_start.required' => 'Jam mulai wajib diisi untuk tipe fasilitas.',
+                'jam_end.required'   => 'Jam selesai wajib diisi untuk tipe fasilitas.',
+                'jam_end.different'  => 'Jam selesai tidak boleh sama dengan jam mulai.',
+            ]);
+        }
 
-        $namePaymentReceipt = $paymentReceiptPath ? basename($paymentReceiptPath) : null;
-        $nameRequestLetter  = $requestLetterPath ? basename($requestLetterPath) : null;
+        // Hanya simpan jam untuk tipe fasilitas; selain itu paksa null agar konsisten
+        $jamStart = $isFasilitas ? $request->jam_start : null;
+        $jamEnd   = $isFasilitas ? $request->jam_end : null;
 
-        $colorKey = array_rand($colors, 1);
+        try {
+            $transaction = DB::transaction(function () use ($request, $colors, $availabilityService, $jamStart, $jamEnd, $isFasilitas) {
+                // Lock baris properti untuk mencegah race condition (double booking bersamaan)
+                $lockedProperty = Properties::whereKey($request->venue)->lockForUpdate()->firstOrFail();
 
-        // SIMPAN TRANSAKSI
-        $transaction = Transaction::create([
-            'name'            => ucfirst($request->name),
-            'instansi'        => ucfirst($request->office),
-            'kegiatan'        => ucfirst($request->event),
-            'start'           => $request->start,
-            'end'             => $request->end,
-            'jam_start'       => $request->jam_start,
-            'jam_end'         => $request->jam_end,
-            'jumlah_peserta' => $request->jumlah_peserta,
-            'total_harga'     => $request->total_harga,
-            'color'           => $colors[$colorKey],
-            'property_id'     => $request->venue,
-            'payment_receipt' => $namePaymentReceipt,
-            'request_letter'  => $nameRequestLetter,
-            'description'     => $request->description,
-            'user_id'         => auth()->id(),
-            'email'           => $request->email,
-            'phone_number'    => $request->phone_number,
-            'status'          => 'pending',
-            'affiliation'     => $request->affiliation,
-            'ordered_unit'    => $request->ordered_unit,
-        ]);
+                $availability = $availabilityService->check(
+                    $lockedProperty,
+                    $request->start,
+                    $request->end,
+                    (int) $request->ordered_unit,
+                    $jamStart,
+                    $jamEnd
+                );
+
+                if (!$availability['available']) {
+                    $label = $isFasilitas ? 'slot waktu' : 'unit ruangan';
+                    $msg   = "Ruangan {$lockedProperty->name} tidak tersedia pada jadwal yang dipilih ({$availability['avail_count']} {$label} tersisa).";
+                    throw ValidationException::withMessages(['start' => $msg]);
+                }
+
+                // Upload bukti bayar (opsional) — hanya dilakukan setelah lolos cek ketersediaan
+                $paymentReceiptPath = $request->hasFile('payment_receipt')
+                    ? $request->file('payment_receipt')->store('uploads/payment_receipt', 'public')
+                    : null;
+
+                // Upload surat permohonan (opsional)
+                $requestLetterPath = $request->hasFile('request_letter')
+                    ? $request->file('request_letter')->store('uploads/request_letter', 'public')
+                    : null;
+
+                $namePaymentReceipt = $paymentReceiptPath ? basename($paymentReceiptPath) : null;
+                $nameRequestLetter  = $requestLetterPath ? basename($requestLetterPath) : null;
+
+                $colorKey = array_rand($colors, 1);
+
+                // SIMPAN TRANSAKSI
+                return Transaction::create([
+                    'name'            => ucfirst($request->name),
+                    'instansi'        => ucfirst($request->office),
+                    'kegiatan'        => ucfirst($request->event),
+                    'start'           => $request->start,
+                    'end'             => $request->end,
+                    'jam_start'       => $jamStart,
+                    'jam_end'         => $jamEnd,
+                    'jumlah_peserta'  => $request->jumlah_peserta,
+                    'total_harga'     => $request->total_harga,
+                    'color'           => $colors[$colorKey],
+                    'property_id'     => $request->venue,
+                    'payment_receipt' => $namePaymentReceipt,
+                    'request_letter'  => $nameRequestLetter,
+                    'description'     => $request->description,
+                    'user_id'         => auth()->id(),
+                    'email'           => $request->email,
+                    'phone_number'    => $request->phone_number,
+                    'status'          => 'pending',
+                    'affiliation'     => $request->affiliation,
+                    'ordered_unit'    => (int) $request->ordered_unit,
+                ]);
+            });
+        } catch (ValidationException $e) {
+            return redirect()->back()
+                ->withErrors($e->errors())
+                ->with('failed', $e->validator->errors()->first())
+                ->withInput();
+        }
 
         // === KIRIM EMAIL (kalau pemesan mengisi email) ===
         if ($request->filled('email')) {
@@ -321,7 +362,7 @@ $$ |      \$$$$$$  |\$$$$$$$ |$$ |  $$ |\$$$$$$$ |\$$$$$$$ |$$ |  $$ |
     }
 
 
-    public function transactionUpdate(Request $request, $id)
+    public function transactionUpdate(Request $request, $id, PropertyAvailabilityService $availabilityService)
     {
         try {
             // 1) Validasi dasar (tanpa jam)
@@ -358,25 +399,55 @@ $$ |      \$$$$$$  |\$$$$$$$ |$$ |  $$ |\$$$$$$$ |\$$$$$$$ |$$ |  $$ |
             $isFasilitas = strtolower($prop->type) === 'fasilitas';
 
             // 3) Tambah validasi JAM sesuai tipe
-            //    - Kalau fasilitas: wajib isi & format H:i (kalau tidak lintas tengah malam: pakai after_or_equal)
+            //    - Kalau fasilitas: wajib isi & format H:i (mendukung normal maupun lintas tengah malam)
             //    - Selain itu: nullable
             $jamRules = $isFasilitas
                 ? [
                     'jam_start' => ['required', 'date_format:H:i'],
-                    'jam_end'   => ['required', 'date_format:H:i', 'after_or_equal:jam_start'],
+                    'jam_end'   => ['required', 'date_format:H:i', 'different:jam_start'],
                 ]
                 : [
                     'jam_start' => ['nullable'],
                     'jam_end'   => ['nullable'],
                 ];
 
-            $validatedJam = $request->validate($jamRules);
+            $validatedJam = $request->validate($jamRules, [
+                'jam_end.different' => 'Jam selesai tidak boleh sama dengan jam mulai.',
+            ]);
 
             // Gabungkan
             $validated = array_merge($validatedBase, $validatedJam);
 
-            DB::transaction(function () use ($request, $validated, $id, $isFasilitas) {
+            DB::transaction(function () use ($request, $validated, $id, $isFasilitas, $availabilityService) {
                 $transaction = Transaction::findOrFail($id);
+
+                // 4) Set nilai JAM:
+                //    - Jika fasilitas → pakai input (fallback ke lama jika perlu)
+                //    - Jika bukan fasilitas → null-kan pasti
+                $jamStart = $isFasilitas ? ($validated['jam_start'] ?? $transaction->jam_start) : null;
+                $jamEnd   = $isFasilitas ? ($validated['jam_end']   ?? $transaction->jam_end)   : null;
+
+                // 5) Validasi anti-bentrok saat status masuk kategori aktif (waiting_payment / approved)
+                if ($availabilityService->isBlockingStatus($validated['status'])) {
+                    $lockedProperty = Properties::whereKey($validated['ruangan_id'])->lockForUpdate()->firstOrFail();
+
+                    $availability = $availabilityService->check(
+                        $lockedProperty,
+                        $validated['start'],
+                        $validated['end'],
+                        (int) $validated['ordered_unit'],
+                        $jamStart,
+                        $jamEnd,
+                        (int) $transaction->id
+                    );
+
+                    if (!$availability['available']) {
+                        $label = $isFasilitas ? 'slot waktu' : 'unit ruangan';
+                        throw ValidationException::withMessages([
+                            'status' => "Gagal menyimpan: ruangan {$lockedProperty->name} bentrok dengan transaksi lain yang sudah disetujui / menunggu pembayaran pada jadwal tersebut ({$availability['avail_count']} {$label} tersisa).",
+                        ]);
+                    }
+                }
 
                 // === File lama (fallback) ===
                 $paymentReceipt  = $request->old_payment_receipt ?? $transaction->payment_receipt;
@@ -407,12 +478,6 @@ $$ |      \$$$$$$  |\$$$$$$$ |$$ |  $$ |\$$$$$$$ |\$$$$$$$ |$$ |  $$ |
                 } elseif (!empty($validated['rejection_reason'])) {
                     $rejectionReason = $validated['rejection_reason'];
                 }
-
-                // 4) Set nilai JAM:
-                //    - Jika fasilitas → pakai input (fallback ke lama jika perlu)
-                //    - Jika bukan fasilitas → null-kan pasti
-                $jamStart = $isFasilitas ? ($validated['jam_start'] ?? $transaction->jam_start) : null;
-                $jamEnd   = $isFasilitas ? ($validated['jam_end']   ?? $transaction->jam_end)   : null;
 
                 $updated = $transaction->update([
                     'user_id'          => $validated['user_id'],
@@ -449,7 +514,7 @@ $$ |      \$$$$$$  |\$$$$$$$ |$$ |  $$ |\$$$$$$$ |\$$$$$$$ |$$ |  $$ |
         } catch (ValidationException $e) {
             return back()
                 ->withErrors($e->errors())
-                ->with('failed', 'Gagal memperbarui transaksi. Periksa form yang disorot.')
+                ->with('failed', $e->validator->errors()->first() ?: 'Gagal memperbarui transaksi. Periksa form yang disorot.')
                 ->withInput();
         } catch (\Throwable $e) {
             Log::error('Transaction update failed', ['id' => $id, 'error' => $e->getMessage()]);

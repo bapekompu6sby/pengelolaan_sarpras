@@ -147,8 +147,7 @@
                             <div class="row">
                                 <div class="col-md-6 mb-3">
                                     <label for="name" class="form-label">Nama Pemesan</label>
-                                    <input type="text" class="form-control" id="name" name="name" required
-                                        required>
+                                    <input type="text" class="form-control" id="name" name="name" required>
                                 </div>
                                 <div class="col-md-6 mb-3">
                                     <label for="phone_number" class="form-label">Nomor HP/WA</label>
@@ -237,7 +236,6 @@
                             </div>
 
                             <input type="hidden" id="property_type" name="property_type">
-                            <div id="jamFieldsContainer"></div>
                             <div class="mb-3">
                                 <label for="venue_name" class="form-label">Ruangan</label>
                                 <input type="text" class="form-control" id="venue_name" readonly>

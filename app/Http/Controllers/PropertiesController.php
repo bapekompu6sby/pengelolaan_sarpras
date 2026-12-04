@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Properties;
 use App\Models\Transaction;
+use App\Services\PropertyAvailabilityService;
 use Illuminate\Http\Request;
 use App\Models\PropertiesImage;
 use Illuminate\Support\Facades\DB;
@@ -32,82 +33,63 @@ class PropertiesController extends Controller
 
 
 
-    public function checkAvailability(Request $request)
+    public function checkAvailability(Request $request, PropertyAvailabilityService $availabilityService)
     {
-        $request->validate([
-            'venue_id'     => 'required|integer',
-            'start_date'   => 'required|date',
-            'end_date'     => 'required|date',
-            'ordered_unit' => 'required|integer',
-            'jam_start'    => 'nullable|date_format:H:i',
-            'jam_end'      => 'nullable|date_format:H:i',
+        $validated = $request->validate([
+            'venue_id'      => 'required|integer|exists:properties,id',
+            'start_date'    => 'required|date',
+            'end_date'      => 'required|date|after_or_equal:start_date',
+            'ordered_unit'  => 'required|integer|min:1',
+            'jam_start'     => 'nullable|date_format:H:i',
+            'jam_end'       => 'nullable|date_format:H:i',
             'property_type' => 'nullable|string',
+        ], [
+            'end_date.after_or_equal' => 'Tanggal selesai harus sama dengan atau setelah tanggal mulai.',
+            'ordered_unit.min'        => 'Jumlah unit minimal 1.',
         ]);
 
-        $propertyId = $request->venue_id;
-        $start      = $request->start_date;
-        $end        = $request->end_date;
-        $unit       = $request->ordered_unit;
-        $jamStart   = $request->jam_start;
-        $jamEnd     = $request->jam_end;
-        $type       = strtolower($request->property_type ?? '');
+        $prop        = Properties::findOrFail($validated['venue_id']);
+        $start       = $validated['start_date'];
+        $end         = $validated['end_date'];
+        $unit        = (int) $validated['ordered_unit'];
+        $type        = strtolower((string) ($prop->type ?? ''));
+        $isFasilitas = $type === 'fasilitas';
 
-        $prop = Properties::findOrFail($propertyId);
+        $jamStart = $isFasilitas ? ($validated['jam_start'] ?? null) : null;
+        $jamEnd   = $isFasilitas ? ($validated['jam_end'] ?? null) : null;
 
-        // Base query (cek tanggal)
-        $transactions = Transaction::where('property_id', $propertyId)
-            ->where('status', '=', 'approved')
-            ->where(function ($query) use ($start, $end) {
-                $query->whereBetween('start', [$start, $end])
-                    ->orWhereBetween('end', [$start, $end]);
-            });
+        if ($isFasilitas) {
+            if (!$jamStart || !$jamEnd) {
+                return response()->json([
+                    'message' => 'Untuk tipe fasilitas, jam mulai dan jam selesai wajib diisi.',
+                ], 422);
+            }
 
-        // ✅ Kalau fasilitas, tambahkan pengecekan jam juga
-
-        // Misal: filter property yang sama (W A J I B, biar gak nabrak di ruangan lain)
-        $transactions->where('transactions.property_id', $propertyId);
-
-        // Abaikan baris tanpa jam (kalau kebijakanmu jam wajib di fasilitas)
-        $transactions->whereNotNull('transactions.jam_start')
-            ->whereNotNull('transactions.jam_end');
-
-        // ✅ Cek overlap jam
-        if ($type === 'fasilitas' && $jamStart && $jamEnd) {
-            $reqWrap = strtotime($jamEnd) <= strtotime($jamStart);
-
-            $transactions->where(function ($q) use ($jamStart, $jamEnd, $reqWrap) {
-                if (!$reqWrap) {
-                    // NORMAL: existing_start < req_end AND existing_end > req_start
-                    $q->whereRaw('TIME(transactions.jam_start) < ? AND TIME(transactions.jam_end) > ?', [
-                        $jamEnd,   // req_end
-                        $jamStart, // req_start
-                    ]);
-                } else {
-                    // LINTAS TENGAH MALAM: existing_start < req_end OR existing_end > req_start
-                    $q->where(function ($qq) use ($jamStart, $jamEnd) {
-                        $qq->whereRaw('TIME(transactions.jam_start) < ?', [$jamEnd])   // start < req_end
-                            ->orWhereRaw('TIME(transactions.jam_end) > ?',  [$jamStart]); // end   > req_start
-                    });
-                }
-            });
+            if ($jamStart === $jamEnd) {
+                return response()->json([
+                    'message' => 'Jam selesai tidak boleh sama dengan jam mulai.',
+                ], 422);
+            }
         }
 
-
-        $transactions = $transactions->get();
-        $transactions_unit = $transactions->sum('ordered_unit');
-
-        $avail_unit = $prop->unit - $transactions_unit;
-        $avail = $avail_unit >= $unit;
+        $result = $availabilityService->check(
+            $prop,
+            $start,
+            $end,
+            $unit,
+            $jamStart,
+            $jamEnd
+        );
 
         return response()->json([
-            'available'   => $avail,
-            'avail_count' => $avail_unit,
-            'checked_type' => $type,
-            'debug'       => [
-                'start' => $start,
-                'end' => $end,
+            'available'    => $result['available'],
+            'avail_count'  => $result['avail_count'],
+            'checked_type' => $result['checked_type'],
+            'debug'        => [
+                'start'     => $start,
+                'end'       => $end,
                 'jam_start' => $jamStart,
-                'jam_end' => $jamEnd,
+                'jam_end'   => $jamEnd,
             ],
         ]);
     }
