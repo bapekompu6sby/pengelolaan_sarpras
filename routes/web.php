@@ -172,6 +172,9 @@ Route::middleware('auth')->group(function () {
                 /** Transactions (Admin) */
                 Route::prefix('transactions')->group(function () {
                         Route::get('/', [TransactionController::class, 'transactionsAsAdmin'])->name('transactions');
+                        Route::get('/data', [TransactionController::class, 'transactionsAsAdminData'])->name('transactions.data');
+                        Route::get('/{id}/detail', [TransactionController::class, 'transactionDetailJson'])->whereNumber('id')->name('transactions.detail.json');
+                        Route::get('/{id}/rooms', [TransactionController::class, 'transactionRoomsJson'])->whereNumber('id')->name('transactions.rooms.json');
                         Route::post('/DetailTransaction/store', [DetailTransactionController::class, 'store'])->name('transactions.DetailTransaction.store');
                         Route::post('/update/{id}', [TransactionController::class, 'transactionUpdate'])->name('transactions.update');
                 });

@@ -71,9 +71,26 @@
                     </div>
 
                     <div class="card-body mt-3">
-                        {{-- Table --}}
+                        {{-- Filter ringkas di atas tabel --}}
+                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                            <div class="d-flex align-items-center gap-2">
+                                <label for="filterStatusTransaksi" class="form-label mb-0 small fw-semibold text-muted">
+                                    Filter Status:
+                                </label>
+                                <select id="filterStatusTransaksi" class="form-select form-select-sm" style="width: auto; min-width: 190px;">
+                                    <option value="">Semua Status</option>
+                                    <option value="pending">Menunggu</option>
+                                    <option value="waiting_payment">Menunggu Pembayaran</option>
+                                    <option value="approved">Disetujui</option>
+                                    <option value="rejected">Ditolak</option>
+                                    <option value="cancelled">Dibatalkan</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        {{-- Table (DataTables Server-Side AJAX) --}}
                         <div class="table-responsive text-nowrap">
-                            <table id="datatable2" class="table table-modern table-hover align-middle mb-0">
+                            <table id="adminTransactionsTable" class="table table-modern table-hover align-middle mb-0 w-100">
                                 <thead>
                                     <tr>
                                         @if (Auth::user()->role == 'admin')
@@ -88,82 +105,7 @@
                                         <th style="width:120px">Aksi</th>
                                     </tr>
                                 </thead>
-                                <tbody class="table-border-bottom-0">
-                                    @foreach ($transactions as $t)
-                                        <tr>
-                                            @if (Auth::user()->role == 'admin')
-                                                <td>
-                                                    <input type="checkbox" class="form-check-input js-bulk-check"
-                                                        value="{{ $t->id }}">
-                                                </td>
-                                            @endif
-
-                                            <td>{{ $t->name }}</td>
-                                            <td><strong>{{ ucfirst($t->instansi) }}</strong></td>
-                                            <td>{{ $t->kegiatan }}</td>
-
-                                            <td class="text-nowrap">
-                                                <div class="d-flex justify-content-between align-items-center">
-                                                    <span>{{ $t->properties->name }}</span>
-                                                    @auth
-                                                        @if (Auth::user()->role === 'admin' &&
-                                                                $t->status === 'approved' &&
-                                                                in_array($t->properties->type, ['asrama', 'paviliun']))
-                                                            <button type="button"
-                                                                class="btn btn-sm btn-outline-primary btn-modern rounded-pill px-3"
-                                                                data-bs-toggle="modal"
-                                                                data-bs-target="#modalTambahPenghuni-{{ $t->id }}"
-                                                                title="Tambah penghuni">
-                                                                <i class="bi bi-people-fill"></i>
-                                                            </button>
-                                                        @endif
-                                                    @endauth
-                                                </div>
-                                            </td>
-
-                                            <td>
-                                                <span class="me-1">
-                                                    {{ date('Y-m-d', strtotime($t->start)) }} |
-                                                    {{ date('Y-m-d', strtotime($t->end)) }}
-                                                </span>
-                                            </td>
-
-                                            <td>
-                                                @if ($t->status === 'rejected')
-                                                    <span class="badge bg-danger">Ditolak</span>
-                                                @elseif ($t->status === 'waiting_payment')
-                                                    <span class="badge bg-info">Menunggu Pembayaran</span>
-                                                @elseif ($t->status === 'pending')
-                                                    <span class="badge bg-warning">Menunggu</span>
-                                                @elseif ($t->status === 'cancelled')
-                                                    <span class="badge bg-danger">Dibatalkan</span>
-                                                @elseif ($t->status === 'approved')
-                                                    @php
-                                                        $isInternal = ($t->affiliation ?? '') === 'internal_pu';
-                                                        $hasBilling = !empty($t->billing_qr);
-                                                    @endphp
-                                                    @if (!$isInternal && !$hasBilling)
-                                                        <span class="badge bg-warning">Disetujui tapi belum bayar</span>
-                                                    @else
-                                                        <span class="badge bg-success">Disetujui</span>
-                                                    @endif
-                                                @else
-                                                    <span class="badge bg-secondary">-</span>
-                                                @endif
-                                            </td>
-
-                                            <td>
-                                                <button class="btn btn-warning btn-sm btn-modern" data-bs-toggle="modal"
-                                                    data-bs-target="#modalDetailEdit{{ $t->id }}">
-                                                    <i class="bx bx-edit-alt"></i>Detail/Edit
-                                                </button>
-                                            </td>
-                                        </tr>
-
-                                        {{-- Modal detail + modal penghuni --}}
-                                        @include('admin.transactions.modal', ['t' => $t])
-                                    @endforeach
-                                </tbody>
+                                <tbody class="table-border-bottom-0"></tbody>
                             </table>
                         </div>
 
@@ -208,6 +150,9 @@
                             array_merge($matrixData, ['mode' => $matrixMode ?? 'embed']))
                     @endif
                 </div>
+
+                {{-- Modal reusable (1 instance saja: Tambah Penghuni, Export Matrix, Detail/Edit) --}}
+                @include('admin.transactions.modal')
 
                 {{--
     ============================================================
@@ -323,30 +268,198 @@
             </script>
             <script>
                 (function() {
-                    const table = document.getElementById('datatable2');
+                    const isAdmin = @json(Auth::user()->role === 'admin');
+                    const showMatrixOnly = @json((bool) $showMatrixOnly);
+                    const tableEl = document.getElementById('adminTransactionsTable');
                     const deleteBtn = document.getElementById('delete');
                     const selectedEl = document.getElementById('selected');
+                    const statusFilterEl = document.getElementById('filterStatusTransaksi');
                     let selected = [];
 
-                    // Checkbox bulk (delegated – aman walau DataTables redraw)
-                    table.addEventListener('change', function(e) {
-                        if (!e.target.classList.contains('js-bulk-check')) return;
+                    function escapeHtml(str) {
+                        return String(str ?? '')
+                            .replace(/&/g, '&amp;')
+                            .replace(/</g, '&lt;')
+                            .replace(/>/g, '&gt;')
+                            .replace(/"/g, '&quot;')
+                            .replace(/'/g, '&#039;');
+                    }
 
-                        const id = parseInt(e.target.value, 10);
-                        if (e.target.checked) {
-                            if (!selected.includes(id)) selected.push(id);
-                        } else {
-                            selected = selected.filter(s => s !== id);
+                    function renderStatusBadge(row) {
+                        switch (row.status) {
+                            case 'rejected':
+                                return '<span class="badge bg-danger">Ditolak</span>';
+                            case 'waiting_payment':
+                                return '<span class="badge bg-info">Menunggu Pembayaran</span>';
+                            case 'pending':
+                                return '<span class="badge bg-warning">Menunggu</span>';
+                            case 'cancelled':
+                                return '<span class="badge bg-danger">Dibatalkan</span>';
+                            case 'approved':
+                                if (row.affiliation !== 'internal_pu' && !row.has_billing) {
+                                    return '<span class="badge bg-warning">Disetujui tapi belum bayar</span>';
+                                }
+                                return '<span class="badge bg-success">Disetujui</span>';
+                            default:
+                                return '<span class="badge bg-secondary">-</span>';
+                        }
+                    }
+
+                    function syncBulkCheckboxes() {
+                        if (!tableEl) return;
+                        tableEl.querySelectorAll('.js-bulk-check').forEach(cb => {
+                            const id = parseInt(cb.value, 10);
+                            cb.checked = selected.includes(id);
+                        });
+                        if (selectedEl) selectedEl.value = selected.join(',');
+                        if (deleteBtn) deleteBtn.classList.toggle('d-none', selected.length === 0);
+                    }
+
+                    if (tableEl) {
+                        // Checkbox bulk (delegated – aman walau DataTables redraw / pindah halaman)
+                        tableEl.addEventListener('change', function(e) {
+                            if (!e.target.classList.contains('js-bulk-check')) return;
+
+                            const id = parseInt(e.target.value, 10);
+                            if (e.target.checked) {
+                                if (!selected.includes(id)) selected.push(id);
+                            } else {
+                                selected = selected.filter(s => s !== id);
+                            }
+
+                            syncBulkCheckboxes();
+                        });
+                    }
+
+                    // Inisialisasi DataTables Server-Side hanya saat daftar transaksi aktif
+                    if (tableEl && !showMatrixOnly && window.jQuery && jQuery.fn.DataTable) {
+                        const columns = [];
+
+                        if (isAdmin) {
+                            columns.push({
+                                data: 'id',
+                                name: 'id',
+                                orderable: false,
+                                searchable: false,
+                                render: function(id) {
+                                    const checked = selected.includes(Number(id)) ? 'checked' : '';
+                                    return `<input type="checkbox" class="form-check-input js-bulk-check" value="${Number(id)}" ${checked}>`;
+                                }
+                            });
                         }
 
-                        selectedEl.value = selected.join(',');
-                        deleteBtn.classList.toggle('d-none', selected.length === 0);
-                    });
+                        columns.push(
+                            {
+                                data: 'name',
+                                name: 'name',
+                                render: function(val) {
+                                    return escapeHtml(val);
+                                }
+                            },
+                            {
+                                data: 'instansi',
+                                name: 'instansi',
+                                render: function(val) {
+                                    return `<strong>${escapeHtml(val)}</strong>`;
+                                }
+                            },
+                            {
+                                data: 'kegiatan',
+                                name: 'kegiatan',
+                                render: function(val) {
+                                    return escapeHtml(val);
+                                }
+                            },
+                            {
+                                data: 'property_name',
+                                name: 'property_name',
+                                className: 'text-nowrap',
+                                render: function(val, type, row) {
+                                    const btnPenghuni = (isAdmin && row.can_add_penghuni) ?
+                                        `<button type="button"
+                                            class="btn btn-sm btn-outline-primary btn-modern rounded-pill px-3 ms-2 js-open-penghuni-modal"
+                                            data-tx-id="${Number(row.id)}"
+                                            title="Tambah penghuni">
+                                            <i class="bi bi-people-fill"></i>
+                                        </button>` : '';
+                                    return `<div class="d-flex justify-content-between align-items-center">
+                                        <span>${escapeHtml(val)}</span>${btnPenghuni}
+                                    </div>`;
+                                }
+                            },
+                            {
+                                data: 'start',
+                                name: 'start',
+                                render: function(val, type, row) {
+                                    return `<span class="me-1">${escapeHtml(row.start)} | ${escapeHtml(row.end)}</span>`;
+                                }
+                            },
+                            {
+                                data: 'status',
+                                name: 'status',
+                                render: function(val, type, row) {
+                                    return renderStatusBadge(row);
+                                }
+                            },
+                            {
+                                data: 'id',
+                                name: 'actions',
+                                orderable: false,
+                                searchable: false,
+                                render: function(id) {
+                                    return `<button type="button"
+                                        class="btn btn-warning btn-sm btn-modern js-open-edit-modal"
+                                        data-tx-id="${Number(id)}">
+                                        <i class="bx bx-edit-alt"></i>Detail/Edit
+                                    </button>`;
+                                }
+                            }
+                        );
 
-                    // Sinkron saat DataTables redraw (kalau dipakai)
-                    document.addEventListener('draw.dt', function() {
-                        deleteBtn.classList.toggle('d-none', selected.length === 0);
-                    });
+                        const dt = jQuery(tableEl).DataTable({
+                            processing: true,
+                            serverSide: true,
+                            deferRender: true,
+                            searchDelay: 350,
+                            pageLength: 10,
+                            lengthMenu: [
+                                [10, 25, 50, 100],
+                                [10, 25, 50, 100]
+                            ],
+                            order: [],
+                            ajax: {
+                                url: "{{ route('transactions.data') }}",
+                                type: 'GET',
+                                data: function(d) {
+                                    d.status = statusFilterEl ? statusFilterEl.value : '';
+                                }
+                            },
+                            columns: columns,
+                            language: {
+                                processing: '<div class="d-inline-flex align-items-center gap-2"><span class="spinner-border spinner-border-sm text-primary"></span><span>Memuat data...</span></div>',
+                                search: 'Search:',
+                                lengthMenu: 'Show _MENU_ entries',
+                                info: 'Showing _START_ to _END_ of _TOTAL_ entries',
+                                infoEmpty: 'Showing 0 to 0 of 0 entries',
+                                infoFiltered: '(filtered from _MAX_ total entries)',
+                                zeroRecords: 'Tidak ada data transaksi yang cocok.',
+                                emptyTable: 'Belum ada data transaksi.',
+                                paginate: {
+                                    previous: 'Previous',
+                                    next: 'Next'
+                                }
+                            },
+                            drawCallback: function() {
+                                syncBulkCheckboxes();
+                            }
+                        });
+
+                        if (statusFilterEl) {
+                            statusFilterEl.addEventListener('change', function() {
+                                dt.ajax.reload();
+                            });
+                        }
+                    }
                 })();
             </script>
             <script>

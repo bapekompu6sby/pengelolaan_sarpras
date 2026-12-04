@@ -873,48 +873,255 @@ $$ |     $$  __$$ |$$ |$$   ____|$$ |  $$ |$$ |  $$ |$$  __$$ |$$ |
 
 
 
-    // new admin
+    // new admin — ringan: data tabel diambil via DataTables Server-Side AJAX (/transactions/data)
     public function transactionsAsAdmin()
     {
-        $transactions = Transaction::query()
-            ->with([
-                'properties:id,name,type,capacity,price,unit,image_path',
-                'properties.kamar' => function ($q) {
-                    $q->select('id', 'properties_id', 'nama_kamar', 'kapasitas', 'lantai')
-                        ->orderBy('lantai')->orderBy('nama_kamar');
-                },
-                'detailKamars.kamar:id,nama_kamar,kapasitas,lantai,properties_id',
-                'detailKamars.penghunis:id,detail_kamar_transaction_id,nama_penghuni',
-            ])
-            ->latest()
+        $ruangan = Properties::query()
+            ->select('id', 'name', 'type', 'capacity', 'price', 'unit')
+            ->orderBy('name')
             ->get();
 
-        // inject floors per transaksi
-        $transactions->each(function ($t) {
-            $floors = collect($t->properties?->kamar ?? [])
-                ->filter(fn($k) => isset($k->lantai) && $k->lantai !== '' && (int)$k->lantai !== 0)
-                ->groupBy(fn($k) => (string) $k->lantai);
-            $t->setAttribute('floors', $floors);
-        });
-
-        // semua properti (filter kamar utk asrama/paviliun saja)
-        $ruangan = Properties::with(['kamar' => function ($q) {
-            $q->select('id', 'properties_id', 'nama_kamar', 'kapasitas', 'lantai')
-                ->orderBy('lantai')->orderBy('nama_kamar');
-        }])->get()
-            ->transform(function ($r) {
-                if (!in_array($r->type, ['asrama', 'paviliun'])) {
-                    $r->setRelation('kamar', collect());
-                }
-                return $r;
-            });
-
         return view('admin.transactions.index', [
-            'transactions' => $transactions,
-            'ruangan' => $ruangan,
-            'matrixData' => null,
-            'matrixMode' => 'embed',
+            'ruangan'        => $ruangan,
+            'matrixData'     => null,
+            'matrixMode'     => 'embed',
             'showMatrixOnly' => false,
+        ]);
+    }
+
+    /**
+     * DataTables Server-Side JSON endpoint untuk tabel transaksi admin.
+     */
+    public function transactionsAsAdminData(Request $request)
+    {
+        abort_unless(in_array(auth()->user()?->role, ['admin', 'supervisor'], true), 403);
+
+        $draw      = max(0, (int) $request->input('draw', 0));
+        $start     = max(0, (int) $request->input('start', 0));
+        $rawLength = (int) $request->input('length', 10);
+        $length    = $rawLength < 1 ? 10 : min($rawLength, 100);
+
+        $search = trim((string) data_get($request->input('search'), 'value', ''));
+        if (mb_strlen($search) > 150) {
+            $search = mb_substr($search, 0, 150);
+        }
+
+        $allowedStatuses = ['pending', 'waiting_payment', 'approved', 'rejected', 'cancelled'];
+        $statusFilter    = strtolower(trim((string) $request->input('status', '')));
+        if (!in_array($statusFilter, $allowedStatuses, true)) {
+            $statusFilter = '';
+        }
+
+        $recordsTotal = Transaction::count();
+
+        $query = Transaction::query()
+            ->leftJoin('properties', 'properties.id', '=', 'transactions.property_id')
+            ->select([
+                'transactions.id',
+                'transactions.name',
+                'transactions.instansi',
+                'transactions.kegiatan',
+                'transactions.start',
+                'transactions.end',
+                'transactions.status',
+                'transactions.affiliation',
+                'transactions.billing_qr',
+                'transactions.property_id',
+                'transactions.created_at',
+                'properties.name as property_name',
+                'properties.type as property_type',
+            ]);
+
+        if ($statusFilter !== '') {
+            $query->where('transactions.status', $statusFilter);
+        }
+
+        if ($search !== '') {
+            $like = '%' . addcslashes($search, '%_\\') . '%';
+
+            // Petakan kata kunci status bahasa Indonesia agar pencarian teks terasa natural
+            $statusKeywordMap = [
+                'disetujui'           => 'approved',
+                'menunggu pembayaran' => 'waiting_payment',
+                'menunggu'            => 'pending',
+                'ditolak'             => 'rejected',
+                'dibatalkan'          => 'cancelled',
+            ];
+            $matchedStatuses = [];
+            $lowerSearch     = mb_strtolower($search);
+            foreach ($statusKeywordMap as $label => $code) {
+                if (str_contains($label, $lowerSearch)) {
+                    $matchedStatuses[] = $code;
+                }
+            }
+
+            $query->where(function ($q) use ($like, $matchedStatuses) {
+                $q->where('transactions.name', 'like', $like)
+                    ->orWhere('transactions.instansi', 'like', $like)
+                    ->orWhere('transactions.kegiatan', 'like', $like)
+                    ->orWhere('transactions.start', 'like', $like)
+                    ->orWhere('transactions.end', 'like', $like)
+                    ->orWhere('transactions.status', 'like', $like)
+                    ->orWhere('properties.name', 'like', $like);
+
+                if (!empty($matchedStatuses)) {
+                    $q->orWhereIn('transactions.status', $matchedStatuses);
+                }
+            });
+        }
+
+        $recordsFiltered = (clone $query)->count('transactions.id');
+
+        // Sorting aman menggunakan whitelist kolom
+        $sortableColumns = [
+            'name'          => 'transactions.name',
+            'instansi'      => 'transactions.instansi',
+            'kegiatan'      => 'transactions.kegiatan',
+            'property_name' => 'properties.name',
+            'start'         => 'transactions.start',
+            'status'        => 'transactions.status',
+            'created_at'    => 'transactions.created_at',
+        ];
+
+        $orderApplied = false;
+        $orderInput   = $request->input('order', []);
+        $columnsInput = $request->input('columns', []);
+
+        if (is_array($orderInput) && !empty($orderInput)) {
+            $firstOrder = $orderInput[0] ?? null;
+            $colIdx     = isset($firstOrder['column']) ? (int) $firstOrder['column'] : -1;
+            $dir        = strtolower((string) ($firstOrder['dir'] ?? 'desc')) === 'asc' ? 'asc' : 'desc';
+            $colName    = (string) data_get($columnsInput, "{$colIdx}.name", '');
+
+            if (isset($sortableColumns[$colName])) {
+                $query->orderBy($sortableColumns[$colName], $dir)
+                    ->orderByDesc('transactions.id');
+                $orderApplied = true;
+            }
+        }
+
+        if (!$orderApplied) {
+            $query->orderByDesc('transactions.created_at')
+                ->orderByDesc('transactions.id');
+        }
+
+        $rows = $query->skip($start)->take($length)->get();
+
+        $data = $rows->map(function ($t) {
+            $startDate = $t->start ? Carbon::parse($t->start)->format('Y-m-d') : '-';
+            $endDate   = $t->end ? Carbon::parse($t->end)->format('Y-m-d') : '-';
+            $propType  = strtolower((string) ($t->property_type ?? ''));
+
+            return [
+                'id'               => (int) $t->id,
+                'name'             => (string) ($t->name ?? ''),
+                'instansi'         => ucfirst((string) ($t->instansi ?? '')),
+                'kegiatan'         => (string) ($t->kegiatan ?? ''),
+                'property_name'    => (string) ($t->property_name ?? '-'),
+                'property_type'    => $propType,
+                'start'            => $startDate,
+                'end'              => $endDate,
+                'status'           => (string) ($t->status ?? ''),
+                'affiliation'      => (string) ($t->affiliation ?? ''),
+                'has_billing'      => !empty($t->billing_qr),
+                'can_add_penghuni' => $t->status === 'approved' && in_array($propType, ['asrama', 'paviliun'], true),
+            ];
+        })->values();
+
+        return response()->json([
+            'draw'            => $draw,
+            'recordsTotal'    => $recordsTotal,
+            'recordsFiltered' => $recordsFiltered,
+            'data'            => $data,
+        ]);
+    }
+
+    /**
+     * Mengembalikan detail 1 transaksi (JSON) untuk mengisi modal Detail/Edit secara lazy-load.
+     */
+    public function transactionDetailJson($id)
+    {
+        abort_unless(in_array(auth()->user()?->role, ['admin', 'supervisor'], true), 403);
+
+        $t = Transaction::with('properties:id,name,type,capacity,price,unit')
+            ->findOrFail($id);
+
+        $jamStart = $t->jam_start ? Carbon::parse($t->jam_start)->format('H:i') : '';
+        $jamEnd   = $t->jam_end ? Carbon::parse($t->jam_end)->format('H:i') : '';
+
+        return response()->json([
+            'id'                  => (int) $t->id,
+            'user_id'             => (int) $t->user_id,
+            'name'                => (string) ($t->name ?? ''),
+            'instansi'            => (string) ($t->instansi ?? ''),
+            'affiliation'         => (string) ($t->affiliation ?? ''),
+            'phone_number'        => (string) ($t->phone_number ?? ''),
+            'email'               => (string) ($t->email ?? ''),
+            'total_harga'         => (int) ($t->total_harga ?? 0),
+            'kegiatan'            => (string) ($t->kegiatan ?? ''),
+            'ordered_unit'        => (int) ($t->ordered_unit ?? 1),
+            'jumlah_peserta'      => $t->jumlah_peserta !== null ? (int) $t->jumlah_peserta : '',
+            'description'         => (string) ($t->description ?? ''),
+            'property_id'         => (int) $t->property_id,
+            'property_name'       => (string) ($t->properties?->name ?? ''),
+            'property_type'       => strtolower((string) ($t->properties?->type ?? '')),
+            'start'               => $t->start ? Carbon::parse($t->start)->format('Y-m-d') : '',
+            'end'                 => $t->end ? Carbon::parse($t->end)->format('Y-m-d') : '',
+            'jam_start'           => $jamStart,
+            'jam_end'             => $jamEnd,
+            'payment_receipt'     => $t->payment_receipt,
+            'payment_receipt_url' => $t->payment_receipt ? asset('storage/uploads/payment_receipt/' . $t->payment_receipt) : null,
+            'billing_qr'          => $t->billing_qr,
+            'billing_qr_url'      => $t->billing_qr ? asset('storage/uploads/billing_qr/' . $t->billing_qr) : null,
+            'status'              => (string) ($t->status ?? 'pending'),
+            'rejection_reason'    => (string) ($t->rejection_reason ?? ''),
+            'update_url'          => route('transactions.update', $t->id),
+        ]);
+    }
+
+    /**
+     * Mengembalikan daftar kamar terkelompok per lantai (JSON) untuk modal Tambah Penghuni secara on-demand.
+     */
+    public function transactionRoomsJson($id)
+    {
+        abort_unless(in_array(auth()->user()?->role, ['admin', 'supervisor'], true), 403);
+
+        $t = Transaction::with([
+            'properties:id,name,type',
+            'properties.kamar' => function ($q) {
+                $q->select('id', 'properties_id', 'nama_kamar', 'kapasitas', 'lantai')
+                    ->orderBy('lantai')
+                    ->orderBy('nama_kamar');
+            },
+        ])->findOrFail($id);
+
+        $floors = collect($t->properties?->kamar ?? [])
+            ->filter(fn($k) => isset($k->lantai) && $k->lantai !== '' && (int) $k->lantai !== 0)
+            ->groupBy(fn($k) => (string) $k->lantai)
+            ->map(function ($rooms, $lantai) {
+                return [
+                    'lantai' => (string) $lantai,
+                    'rooms'  => $rooms->map(fn($k) => [
+                        'id'         => (int) $k->id,
+                        'nama_kamar' => (string) $k->nama_kamar,
+                        'kapasitas'  => (int) ($k->kapasitas ?? 1),
+                        'lantai'     => (string) $k->lantai,
+                    ])->values()->all(),
+                ];
+            })
+            ->values()
+            ->all();
+
+        return response()->json([
+            'transaction' => [
+                'id'            => (int) $t->id,
+                'name'          => (string) ($t->name ?? ''),
+                'property_name' => (string) ($t->properties?->name ?? ''),
+                'ordered_unit'  => (int) ($t->ordered_unit ?? 1),
+                'start'         => $t->start ? Carbon::parse($t->start)->format('Y-m-d') : '',
+                'end'           => $t->end ? Carbon::parse($t->end)->format('Y-m-d') : '',
+            ],
+            'floors' => $floors,
         ]);
     }
 
