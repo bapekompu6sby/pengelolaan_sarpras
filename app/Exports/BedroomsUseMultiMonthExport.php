@@ -4,13 +4,14 @@ namespace App\Exports;
 
 use Carbon\Carbon;
 use App\Exports\BedroomsUseMonthMatrixSheet;
+use Maatwebsite\Excel\Concerns\Export;
 use Maatwebsite\Excel\Concerns\WithMultipleSheets;
 
-class BedroomsUseMultiMonthExport implements WithMultipleSheets
+class BedroomsUseMultiMonthExport implements Export, WithMultipleSheets
 {
-    protected $start;
-    protected $count;
-    protected $templatePath;
+    protected Carbon $start;
+    protected int $count;
+    protected ?string $templatePath;
 
     public function __construct(Carbon $start, int $count, ?string $templatePath = null)
     {

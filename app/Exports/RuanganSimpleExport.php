@@ -5,6 +5,7 @@ namespace App\Exports;
 
 use App\Models\Transaction;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
@@ -24,13 +25,15 @@ class RuanganSimpleExport implements
     WithColumnWidths,
     WithTitle
 {
+    private int $no = 0;
+
     public function __construct(
         private Carbon $start,
         private Carbon $end
     ) {}
 
     // ── Data ────────────────────────────────────────────────
-    public function collection()
+    public function collection(): Collection
     {
         return Transaction::with('properties')
             // ->where('type', 'ruangan')                         // sesuaikan kolom/value
@@ -56,10 +59,9 @@ class RuanganSimpleExport implements
     }
 
     // ── Mapping tiap baris ──────────────────────────────────
-    public function map($t): array
+    public function map(mixed $t): array
     {
-        static $no = 0;
-        $no++;
+        $this->no++;
 
         $statusMap = [
             'approved'        => 'Disetujui',
@@ -70,7 +72,7 @@ class RuanganSimpleExport implements
         ];
 
         return [
-            $no,
+            $this->no,
             $t->name,
             $t->phone_number ?? '-',
             ucfirst($t->instansi),

@@ -55,7 +55,7 @@ class PropertyUsageExport implements FromArray, WithHeadings, WithTitle, WithSty
     }
 
     /** 🎨 Style tabel */
-    public function styles(Worksheet $sheet)
+    public function styles(Worksheet $sheet): ?array
     {
         // Gabungkan sel judul besar
         $sheet->mergeCells('A1:M1');
@@ -78,6 +78,8 @@ class PropertyUsageExport implements FromArray, WithHeadings, WithTitle, WithSty
                 'bottom' => ['borderStyle' => \PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN],
             ],
         ]);
+
+        return null;
     }
 
     /** 🧩 Border & Auto-width */

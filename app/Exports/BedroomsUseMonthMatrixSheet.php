@@ -5,13 +5,10 @@ namespace App\Exports;
 use Carbon\Carbon;
 use App\Models\DetailKamarTransaction;
 use Illuminate\Support\Collection;
-use PhpOffice\PhpSpreadsheet\IOFactory;
 use Maatwebsite\Excel\Concerns\WithTitle;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
-use Maatwebsite\PhpSpreadsheet\Style\Alignment;
-use Maatwebsite\Excel\Events\BeforeExport;
 use Maatwebsite\Excel\Events\AfterSheet;
 use Maatwebsite\Excel\Concerns\FromCollection;
 
@@ -35,13 +32,6 @@ class BedroomsUseMonthMatrixSheet implements FromCollection, WithEvents, WithTit
     public function registerEvents(): array
     {
         return [
-            BeforeExport::class => function (BeforeExport $event) {
-                if ($this->templatePath && file_exists($this->templatePath)) {
-                    $spreadsheet = IOFactory::load($this->templatePath);
-                    $event->writer->setSpreadsheet($spreadsheet);
-                }
-            },
-
             AfterSheet::class => function (AfterSheet $event) {
                 $sheet  = $event->sheet->getDelegate();
                 $start  = (clone $this->month)->startOfMonth();
@@ -73,7 +63,7 @@ class BedroomsUseMonthMatrixSheet implements FromCollection, WithEvents, WithTit
                 $startCol = 1; // A
 
                 // Header kiri tanggal
-                $sheet->setCellValueByColumnAndRow($startCol, $startRow, 'Tanggal');
+                $sheet->setCellValue([$startCol, $startRow], 'Tanggal');
 
                 // Ambil semua kamar unik
                 $allKamar = $details->pluck('kamar')->unique('id')->sortBy('nama_kamar');
@@ -81,7 +71,7 @@ class BedroomsUseMonthMatrixSheet implements FromCollection, WithEvents, WithTit
                 foreach ($allKamar->values() as $i => $kamar) {
                     $colIndex = $startCol + 1 + $i;
                     $label = $kamar->properties->name . ' - ' . $kamar->nama_kamar;
-                    $sheet->setCellValueByColumnAndRow($colIndex, $startRow, $label);
+                    $sheet->setCellValue([$colIndex, $startRow], $label);
                     $colsMap[$kamar->id] = $colIndex;
                 }
 
@@ -91,7 +81,7 @@ class BedroomsUseMonthMatrixSheet implements FromCollection, WithEvents, WithTit
                 $cursor = (clone $start);
                 while ($cursor->lte($end)) {
                     $ymd = $cursor->format('Y-m-d');
-                    $sheet->setCellValueByColumnAndRow($startCol, $r, $ymd);
+                    $sheet->setCellValue([$startCol, $r], $ymd);
                     $rowsMap[$ymd] = $r;
                     $r++;
                     $cursor->addDay();
@@ -128,10 +118,10 @@ class BedroomsUseMonthMatrixSheet implements FromCollection, WithEvents, WithTit
                         $ymd = $day->format('Y-m-d');
                         if (isset($rowsMap[$ymd])) {
                             $row = $rowsMap[$ymd];
-                            $existing = (string) $sheet->getCellByColumnAndRow($col, $row)->getValue();
+                            $existing = (string) $sheet->getCell([$col, $row])->getValue();
                             $value = $existing ? ($existing . "\n" . $text) : $text;
-                            $sheet->setCellValueByColumnAndRow($col, $row, $value);
-                            $sheet->getStyleByColumnAndRow($col, $row)->getAlignment()->setWrapText(true);
+                            $sheet->setCellValue([$col, $row], $value);
+                            $sheet->getStyle([$col, $row])->getAlignment()->setWrapText(true);
 
                             // count sekali per hari
                             if (!isset($usedDaySet[$d->kamar_id][$ymd])) {
@@ -146,7 +136,7 @@ class BedroomsUseMonthMatrixSheet implements FromCollection, WithEvents, WithTit
                 // Styling border
                 $lastCol = $startCol + $allKamar->count();
                 $lastRow = $r - 1;
-                $sheet->getStyleByColumnAndRow($startCol, $startRow, $lastCol, $lastRow)
+                $sheet->getStyle([$startCol, $startRow, $lastCol, $lastRow])
                     ->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
 
                 // Lebar kolom
@@ -156,18 +146,18 @@ class BedroomsUseMonthMatrixSheet implements FromCollection, WithEvents, WithTit
                 }
 
                 // Bold header
-                $sheet->getStyleByColumnAndRow($startCol, $startRow, $lastCol, $startRow)
+                $sheet->getStyle([$startCol, $startRow, $lastCol, $startRow])
                     ->getFont()->setBold(true);
 
                 // --- Ringkasan total hari dipakai
                 $sumRow = $lastRow + 2;
-                $sheet->setCellValueByColumnAndRow($startCol, $sumRow, 'Total dipakai (hari)');
-                $sheet->getStyleByColumnAndRow($startCol, $sumRow)->getFont()->setBold(true);
+                $sheet->setCellValue([$startCol, $sumRow], 'Total dipakai (hari)');
+                $sheet->getStyle([$startCol, $sumRow])->getFont()->setBold(true);
 
                 $maxVal = 0;
                 foreach ($allKamar as $kamar) {
                     $val = $totals[$kamar->id] ?? 0;
-                    $sheet->setCellValueByColumnAndRow($colsMap[$kamar->id], $sumRow, $val);
+                    $sheet->setCellValue([$colsMap[$kamar->id], $sumRow], $val);
                     $maxVal = max($maxVal, $val);
                 }
 
@@ -176,19 +166,19 @@ class BedroomsUseMonthMatrixSheet implements FromCollection, WithEvents, WithTit
                     foreach ($allKamar as $kamar) {
                         $col = $colsMap[$kamar->id];
                         if ($totals[$kamar->id] === $maxVal) {
-                            $sheet->getStyleByColumnAndRow($col, $sumRow)
+                            $sheet->getStyle([$col, $sumRow])
                                 ->getFill()->setFillType(Fill::FILL_SOLID)
                                 ->getStartColor()->setARGB('FFC6EFCE');
-                            $sheet->getStyleByColumnAndRow($col, $sumRow)
+                            $sheet->getStyle([$col, $sumRow])
                                 ->getFont()->getColor()->setARGB('FF006100');
-                            $sheet->getStyleByColumnAndRow($col, $sumRow)
+                            $sheet->getStyle([$col, $sumRow])
                                 ->getFont()->setBold(true);
                         }
                     }
                 }
 
                 // Freeze pane
-                $sheet->freezePaneByColumnAndRow($startCol + 1, $startRow + 1);
+                $sheet->freezePane([$startCol + 1, $startRow + 1]);
             }
         ];
     }

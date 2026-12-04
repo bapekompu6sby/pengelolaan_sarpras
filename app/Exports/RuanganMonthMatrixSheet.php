@@ -6,12 +6,10 @@ use Carbon\Carbon;
 use App\Models\Properties;
 use App\Models\Transaction;
 use Illuminate\Support\Collection;
-use PhpOffice\PhpSpreadsheet\IOFactory;
 use Maatwebsite\Excel\Events\AfterSheet;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use Maatwebsite\Excel\Concerns\WithTitle;
 use Maatwebsite\Excel\Concerns\WithEvents;
-use Maatwebsite\Excel\Events\BeforeExport;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use Maatwebsite\Excel\Concerns\FromCollection;
 
@@ -38,13 +36,6 @@ class RuanganMonthMatrixSheet implements FromCollection, WithEvents, WithTitle
     public function registerEvents(): array
     {
         return [
-            BeforeExport::class => function (BeforeExport $event) {
-                if ($this->templatePath && file_exists($this->templatePath)) {
-                    $spreadsheet = IOFactory::load($this->templatePath);
-                    $event->writer->setSpreadsheet($spreadsheet);
-                }
-            },
-
             AfterSheet::class => function (AfterSheet $event) {
                 $sheet = $event->sheet->getDelegate();
 
@@ -75,14 +66,14 @@ class RuanganMonthMatrixSheet implements FromCollection, WithEvents, WithTitle
                 $startCol = 1; // A
 
                 // Header kiri (Tanggal)
-                $sheet->setCellValueByColumnAndRow($startCol, $startRow, 'Tanggal');
+                $sheet->setCellValue([$startCol, $startRow], 'Tanggal');
 
                 // Header properties + peta kolom
                 $colsMap = [];              // property_id => colIndex
                 $propOrder = [];            // index => ['id'=>..,'name'=>..] (untuk iterasi berurutan)
                 foreach ($allProps->values() as $i => $p) {
                     $colIndex = $startCol + 1 + $i; // mulai dari kolom B
-                    $sheet->setCellValueByColumnAndRow($colIndex, $startRow, $p->name);
+                    $sheet->setCellValue([$colIndex, $startRow], $p->name);
                     $colsMap[$p->id] = $colIndex;
                     $propOrder[$i] = ['id' => $p->id, 'name' => $p->name, 'col' => $colIndex];
                 }
@@ -93,7 +84,7 @@ class RuanganMonthMatrixSheet implements FromCollection, WithEvents, WithTitle
                 $cursor = (clone $start);
                 while ($cursor->lte($end)) {
                     $ymd = $cursor->format('Y-m-d');
-                    $sheet->setCellValueByColumnAndRow($startCol, $r, $ymd);
+                    $sheet->setCellValue([$startCol, $r], $ymd);
                     $rowsMap[$ymd] = $r;
                     $r++;
                     $cursor->addDay();
@@ -137,10 +128,10 @@ class RuanganMonthMatrixSheet implements FromCollection, WithEvents, WithTitle
                             $row = $rowsMap[$ymd];
 
                             // tulis/append ke sel
-                            $existing = (string) $sheet->getCellByColumnAndRow($col, $row)->getValue();
+                            $existing = (string) $sheet->getCell([$col, $row])->getValue();
                             $value = $existing ? ($existing . "\n" . $text) : $text;
-                            $sheet->setCellValueByColumnAndRow($col, $row, $value);
-                            $sheet->getStyleByColumnAndRow($col, $row)->getAlignment()->setWrapText(true);
+                            $sheet->setCellValue([$col, $row], $value);
+                            $sheet->getStyle([$col, $row])->getAlignment()->setWrapText(true);
 
                             // tandai 1 hari terpakai untuk property ini (hindari double count)
                             if (!isset($usedDaySet[$t->property_id][$ymd])) {
@@ -157,11 +148,11 @@ class RuanganMonthMatrixSheet implements FromCollection, WithEvents, WithTitle
                 $lastRow = $r - 1;
 
                 // Tebalkan header (row 4)
-                $sheet->getStyleByColumnAndRow($startCol, $startRow, $lastCol, $startRow)
+                $sheet->getStyle([$startCol, $startRow, $lastCol, $startRow])
                     ->getFont()->setBold(true);
 
                 // Border tipis seluruh blok data
-                $sheet->getStyleByColumnAndRow($startCol, $startRow, $lastCol, $lastRow)
+                $sheet->getStyle([$startCol, $startRow, $lastCol, $lastRow])
                     ->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
 
                 // Lebar kolom
@@ -172,8 +163,8 @@ class RuanganMonthMatrixSheet implements FromCollection, WithEvents, WithTitle
 
                 // --- BARIS RINGKASAN DI BAWAH TABEL ---
                 $sumRowLabel = $lastRow + 2; // satu baris kosong pemisah
-                $sheet->setCellValueByColumnAndRow($startCol, $sumRowLabel, 'Total dipinjam (hari)');
-                $sheet->getStyleByColumnAndRow($startCol, $sumRowLabel)->getFont()->setBold(true);
+                $sheet->setCellValue([$startCol, $sumRowLabel], 'Total dipinjam (hari)');
+                $sheet->getStyle([$startCol, $sumRowLabel])->getFont()->setBold(true);
 
                 // tulis total per property di baris ini
                 $maxVal = 0;
@@ -182,12 +173,12 @@ class RuanganMonthMatrixSheet implements FromCollection, WithEvents, WithTitle
                     $col    = $info['col'];
                     $val    = $totals[$propId] ?? 0;
 
-                    $sheet->setCellValueByColumnAndRow($col, $sumRowLabel, $val);
+                    $sheet->setCellValue([$col, $sumRowLabel], $val);
                     $maxVal = max($maxVal, $val);
                 }
 
                 // Border & format baris ringkasan
-                $sheet->getStyleByColumnAndRow($startCol, $sumRowLabel, $lastCol, $sumRowLabel)
+                $sheet->getStyle([$startCol, $sumRowLabel, $lastCol, $sumRowLabel])
                     ->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
 
                 // --- HIGHLIGHT yang PALING BANYAK (warna hijau) ---
@@ -197,19 +188,19 @@ class RuanganMonthMatrixSheet implements FromCollection, WithEvents, WithTitle
                         $col    = $info['col'];
                         if (($totals[$propId] ?? 0) === $maxVal) {
                             // hijau lembut di sel total
-                            $sheet->getStyleByColumnAndRow($col, $sumRowLabel)
+                            $sheet->getStyle([$col, $sumRowLabel])
                                 ->getFill()->setFillType(Fill::FILL_SOLID)
                                 ->getStartColor()->setARGB('FFC6EFCE'); // light green
-                            $sheet->getStyleByColumnAndRow($col, $sumRowLabel)
+                            $sheet->getStyle([$col, $sumRowLabel])
                                 ->getFont()->getColor()->setARGB('FF006100'); // dark green
-                            $sheet->getStyleByColumnAndRow($col, $sumRowLabel)
+                            $sheet->getStyle([$col, $sumRowLabel])
                                 ->getFont()->setBold(true);
                         }
                     }
                 }
 
                 // (opsional) Freeze pane biar header & kolom tanggal tetap terlihat
-                $sheet->freezePaneByColumnAndRow($startCol + 1, $startRow + 1); // freeze di B5
+                $sheet->freezePane([$startCol + 1, $startRow + 1]); // freeze di B5
             },
         ];
     }

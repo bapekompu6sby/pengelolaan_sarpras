@@ -124,7 +124,7 @@ class KamarController extends Controller
         $formatRange = function ($start, $end) {
             $s = Carbon::parse($start);
             $e = Carbon::parse($end);
-            if ($s->diffInDays($e) === 1) {
+            if ((int) $s->copy()->startOfDay()->diffInDays($e->copy()->startOfDay(), true) === 1) {
                 return $s->format('d M Y') . ' – ' . $e->format('d M Y');
             }
             $last = $e->copy()->subDay();

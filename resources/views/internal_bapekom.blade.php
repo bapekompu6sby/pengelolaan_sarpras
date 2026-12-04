@@ -494,7 +494,7 @@
                       <div class="label">Tanggal</div>
                       <div class="val">
                         {{ fmtDateRange($t->start ?? null, $t->end ?? null) }}
-                        @if($t->start && $t->end) · {{ Carbon::parse($t->start)->diffInDays(Carbon::parse($t->end)) + 1 }} hari @endif
+                        @if($t->start && $t->end) · {{ (int) Carbon::parse($t->start)->startOfDay()->diffInDays(Carbon::parse($t->end)->startOfDay(), true) + 1 }} hari @endif
                       </div>
                     </div>
                   </div>

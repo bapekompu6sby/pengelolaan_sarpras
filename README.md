@@ -1,66 +1,82 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# TOPANG+ — Sistem Pengelolaan & Peminjaman Sarpras
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Aplikasi peminjaman sarana dan prasarana Bapekom PU Wilayah VI Surabaya (`topang.bapekom6sby.com`).
 
-## About Laravel
+## Stack & Persyaratan Sistem
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+- **Framework:** Laravel `^12.0` (`v12.75.0`)
+- **PHP:** `^8.3` (diuji pada PHP `8.3.21` lokal Laragon dan kompatibel penuh dengan **PHP 8.5 / `ea-php85`** di cPanel)
+- **Database:** MySQL / MariaDB
+- **Export Excel:** `maatwebsite/excel ^4.0` (`phpoffice/phpspreadsheet ^5.12`)
+- **Export PDF:** `barryvdh/laravel-dompdf ^3.1` (`dompdf/dompdf ^3.1`)
+- **Autentikasi & API:** `laravel/sanctum ^4.0`, `laravel/breeze ^2.3`
+- **Testing:** `phpunit/phpunit ^11.5`, `nunomaduro/collision ^8.6`
+- **Ekstensi PHP Wajib (Server & Lokal):** `pdo_mysql`, `mbstring`, `xml`, `dom`, `zip`, `gd`, `fileinfo`, `openssl`, `curl`, `bcmath`, `intl`
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## Pengembangan Lokal
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+```powershell
+composer install
+php artisan optimize:clear
+```
 
-## Learning Laravel
+> **Catatan Windows SSL Git:** Jika perintah remote Git terkena error `schannel: SEC_E_UNTRUSTED_ROOT`, gunakan:
+> ```powershell
+> git -c http.sslBackend=openssl push -u origin <branch>
+> ```
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+## Menjalankan Automated Tests (Aman untuk Database Development)
 
-You may also try the [Laravel Bootcamp](https://bootcamp.laravel.com), where you will be guided through building a modern Laravel application from scratch.
+Seluruh feature test proyek menggunakan trait `DatabaseTransactions` terhadap database MySQL lokal sehingga tidak menghapus data development. **Jangan** menjalankan seluruh direktori `tests/Feature/Auth` atau `ProfileTest` secara massal karena file bawaan Breeze menggunakan `RefreshDatabase`.
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains over 2000 video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+Jalankan suite test proyek dengan perintah berikut:
 
-## Laravel Sponsors
+```powershell
+php vendor/bin/phpunit tests/Feature/PropertyAvailabilityTest.php tests/Feature/AdminTransactionsPaginationTest.php tests/Feature/DashboardAccuracyTest.php tests/Feature/ExportsAndPdfTest.php
+```
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+Cakupan suite test:
+- `PropertyAvailabilityTest`: Validasi ketersediaan ruangan, overlap tanggal & jam fasilitas, peak daily usage multi-unit, pencegahan double-booking server-side.
+- `AdminTransactionsPaginationTest`: Server-side DataTables `/transactions/data`, lazy-loaded modals detail & rooms, otorisasi role admin.
+- `DashboardAccuracyTest`: Akurasi stok properti aktif, transaksi approved hari ini, dan clamping perhitungan transaksi lintas bulan/tahun.
+- `ExportsAndPdfTest`: Seluruh 7 class export Excel (`app/Exports/`), generasi PDF E-Ticket (`DomPDF`), dan format rentang tanggal 1 hari Carbon 3 pada halaman kamar terpakai.
 
-### Premium Partners
+## Panduan Deploy ke cPanel (`ea-php85`)
 
-- **[Vehikl](https://vehikl.com/)**
-- **[Tighten Co.](https://tighten.co)**
-- **[WebReinvent](https://webreinvent.com/)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel/)**
-- **[Cyber-Duck](https://cyber-duck.co.uk)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Jump24](https://jump24.co.uk)**
-- **[Redberry](https://redberry.international/laravel/)**
-- **[Active Logic](https://activelogic.com)**
-- **[byte5](https://byte5.de)**
-- **[OP.GG](https://op.gg)**
+> **Penting:** Jangan pernah menjalankan `git clean` atau menghapus `public/error_log` maupun direktori untracked `public/uploads/` di server produksi (`~/public_html/topang.bapekom6sby.com/pengelolaan_sarpras`).
 
-## Contributing
+1. **Verifikasi ekstensi `ea-php85` di cPanel Terminal/SSH:**
+   ```bash
+   /usr/local/bin/ea-php85 -v
+   /usr/local/bin/ea-php85 -m | grep -E 'pdo_mysql|mbstring|xml|zip|gd|dom|fileinfo|openssl|curl|bcmath|intl'
+   ```
+2. **Pull & install dependensi dengan PHP 8.5:**
+   ```bash
+   cd ~/public_html/topang.bapekom6sby.com/pengelolaan_sarpras
+   /usr/local/bin/ea-php83 artisan down --retry=60
+   git fetch origin
+   git pull origin main
+   /usr/local/bin/ea-php85 ~/composer.phar install --no-dev --optimize-autoloader --no-interaction
+   /usr/local/bin/ea-php85 artisan optimize:clear
+   /usr/local/bin/ea-php85 artisan config:cache
+   /usr/local/bin/ea-php85 artisan route:cache
+   /usr/local/bin/ea-php85 artisan view:cache
+   ```
+3. **Switch versi PHP di cPanel → MultiPHP Manager** untuk domain `topang.bapekom6sby.com` ke **`ea-php85`** (memperbarui handler di `public/.htaccess` ke `ea-php85___lsphp`).
+4. **Aktifkan kembali aplikasi:**
+   ```bash
+   /usr/local/bin/ea-php85 artisan up
+   ```
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+### Rollback Cepat (Jika Diperlukan)
 
-## Code of Conduct
-
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
-
-## Security Vulnerabilities
-
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
-
-## License
-
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+1. Ubah kembali MultiPHP Manager domain ke **`ea-php83`**.
+2. Kembalikan ke commit stabil Laravel 10 sebelumnya (`57953d3`) tanpa `git clean`:
+   ```bash
+   cd ~/public_html/topang.bapekom6sby.com/pengelolaan_sarpras
+   /usr/local/bin/ea-php83 artisan down --retry=60
+   git checkout 57953d3
+   /usr/local/bin/ea-php83 ~/composer.phar install --no-dev --optimize-autoloader --no-interaction
+   /usr/local/bin/ea-php83 artisan optimize:clear
+   /usr/local/bin/ea-php83 artisan up
+   ```

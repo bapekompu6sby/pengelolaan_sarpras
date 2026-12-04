@@ -156,9 +156,9 @@ class DashboardController extends Controller
     public function dashboardAdmin(Request $request)
     {
         // ====== FILTERS ======
-        $useRange = $request->has('use_range') && (string)$request->get('use_range') === '1';
-        $year  = (int) $request->get('year', now()->year);
-        $month = (int) $request->get('month', 0); // 0 = semua bulan
+        $useRange = $request->has('use_range') && (string)$request->input('use_range') === '1';
+        $year  = (int) $request->input('year', now()->year);
+        $month = (int) $request->input('month', 0); // 0 = semua bulan
 
         // ====== Tahun (fallback 5 tahun terakhir) ======
         $years = Transaction::query()
@@ -179,12 +179,12 @@ class DashboardController extends Controller
 
         // ====== PERIODE HITUNG ======
         if ($useRange) {
-            $startMonthStr = $request->get('start_month');
+            $startMonthStr = $request->input('start_month');
             if (!$startMonthStr || !preg_match('/^\d{4}-\d{2}$/', $startMonthStr)) {
                 $startMonthStr = now()->format('Y-m');
             }
 
-            $endMonthStr = $request->get('end_month', $startMonthStr);
+            $endMonthStr = $request->input('end_month', $startMonthStr);
             $startMonth = \Carbon\Carbon::createFromFormat('Y-m', $startMonthStr)->startOfMonth();
             $endMonth   = \Carbon\Carbon::createFromFormat('Y-m', $endMonthStr)->endOfMonth();
 
@@ -280,7 +280,7 @@ class DashboardController extends Controller
         $todaySummary = $this->getTodayDashboardSummary($today);
 
         // ====== REKAP PER BULAN / PIVOT (akurat untuk transaksi lintas bulan & lintas tahun) ======
-        $pivotYear  = (int) $request->get('pivot_year', now('Asia/Jakarta')->year);
+        $pivotYear  = (int) $request->input('pivot_year', now('Asia/Jakarta')->year);
         $yearStart  = Carbon::create($pivotYear, 1, 1)->toDateString();
         $yearEnd    = Carbon::create($pivotYear, 12, 31)->toDateString();
 
@@ -361,7 +361,7 @@ class DashboardController extends Controller
 
     public function exportPerTahun(Request $request)
     {
-        $year = (int) $request->get('year', now()->year);
+        $year = (int) $request->input('year', now()->year);
 
         // Ambil semua properti
         $properties = Properties::select('id', 'name')

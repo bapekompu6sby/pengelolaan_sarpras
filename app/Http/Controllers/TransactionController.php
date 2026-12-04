@@ -7,7 +7,6 @@ namespace App\Http\Controllers;
 use App\Exports\RuanganExports;
 use App\Exports\RuanganMultiMonthExport;
 use App\Exports\RuanganSimpleExport;
-use App\Exports\WismaExports;
 use App\Models\DetailKamarTransaction;
 use App\Models\Kamar;
 use App\Models\Properties;
