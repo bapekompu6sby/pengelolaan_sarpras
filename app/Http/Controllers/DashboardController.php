@@ -19,102 +19,94 @@ class DashboardController extends Controller
     {
         return view('components.user_guide');
     }
-    public function index()
+    /**
+     * Hitung ringkasan ketersediaan ruangan per hari ini (hanya properti aktif status = 'ative')
+     * dan daftar kegiatan approved yang sedang berlangsung hari ini.
+     */
+    private function getTodayDashboardSummary(string $today): array
     {
-        $today = now()->toDateString();
+        $types = ['aula', 'kelas', 'asrama', 'paviliun', 'fasilitas'];
 
-        //aula
-        $aulaStock = Properties::where('type', 'aula')->sum('unit');
+        // 1) Total unit per tipe (hanya properti aktif)
+        $stockByType = Properties::query()
+            ->where('status', 'ative')
+            ->selectRaw('LOWER(type) as prop_type, COALESCE(SUM(COALESCE(unit, 0)), 0) as total_unit, COUNT(*) as total_rooms')
+            ->groupByRaw('LOWER(type)')
+            ->get()
+            ->keyBy('prop_type');
 
-        $aulaNotAvailable = Transaction::whereHas('properties', function ($query) {
-            $query->where('type', 'aula');
-        })
+        // 2) Total unit terpakai hari ini (transaksi approved pada properti aktif)
+        $usedByType = Transaction::query()
+            ->join('properties', 'properties.id', '=', 'transactions.property_id')
+            ->where('properties.status', 'ative')
+            ->where('transactions.status', 'approved')
+            ->whereDate('transactions.start', '<=', $today)
+            ->whereDate('transactions.end', '>=', $today)
+            ->selectRaw('LOWER(properties.type) as prop_type, COALESCE(SUM(GREATEST(COALESCE(transactions.ordered_unit, 1), 1)), 0) as used_unit')
+            ->groupByRaw('LOWER(properties.type)')
+            ->get()
+            ->keyBy('prop_type');
 
-            ->where('start', '<=', $today)
-            ->where('end', '>=', $today)
+        $roomStats = [];
+        foreach ($types as $type) {
+            $stock = (int) ($stockByType[$type]->total_unit ?? 0);
+            $rooms = (int) ($stockByType[$type]->total_rooms ?? 0);
+            $used  = (int) ($usedByType[$type]->used_unit ?? 0);
+            $avail = max(0, $stock - $used);
+            $pct   = $stock > 0 ? min(100, (int) round(($used / $stock) * 100)) : 0;
+
+            $roomStats[$type] = [
+                'stock'         => $stock,
+                'rooms'         => $rooms,
+                'occupied'      => $used,
+                'available'     => $avail,
+                'occupancy_pct' => $pct,
+            ];
+        }
+
+        // 3) Daftar kegiatan approved hari ini (eager load properties untuk hindari N+1)
+        $eventsQuery = Transaction::query()
+            ->with('properties:id,name,type')
             ->where('status', 'approved')
-            ->sum('ordered_unit');
+            ->whereDate('start', '<=', $today)
+            ->whereDate('end', '>=', $today);
 
-
-        $availableAula = $aulaStock - $aulaNotAvailable;
-
-
-
-        //kelas
-        $kelasStock = Properties::where('type', 'kelas')->sum('unit');
-
-        $kelasNotAvailable = Transaction::whereHas('properties', function ($query) {
-            $query->where('type', 'kelas');
-        })
-            ->where('start', '<=', $today)
-            ->where('end', '>=', $today)
-            ->where('status', 'approved')
-            ->sum('ordered_unit');
-
-        $availableKelas = $kelasStock - $kelasNotAvailable;
-
-
-
-        //asrama
-        $asramaStock = Properties::where('type', 'asrama')->sum('unit');
-
-        $asramaNotAvailable = Transaction::whereHas('properties', function ($query) {
-            $query->where('type', 'asrama');
-        })
-            ->where('start', '<=', $today)
-            ->where('end', '>=', $today)
-            ->where('status', 'approved')
-            ->sum('ordered_unit');
-
-        $availableAsrama = $asramaStock - $asramaNotAvailable;
-
-
-
-        //paviliun
-        $paviliunStock = Properties::where('type', 'paviliun')->sum('unit');
-
-        $paviliunNotAvailable = Transaction::whereHas('properties', function ($query) {
-            $query->where('type', 'paviliun');
-        })
-            ->where('status', 'approved')
-            ->where(function ($query) use ($today) {
-                $query->whereDate('start', '<=', $today)
-                    ->whereDate('end', '>=', $today);
-            })
-            ->sum('ordered_unit');
-
-
-        $availablePaviliun = $paviliunStock - $paviliunNotAvailable;
-
-
-
-        $events = Transaction::where('status', 'approved')
-            ->where(function ($q) use ($today) {
-                $q->where(function ($q2) use ($today) {
-
-                    $q2->where('start', '<=', $today)
-                        ->where('end', '>=', $today);
-                });
-            })
-            ->orderBy('start', 'desc')
+        $todayEventCount = (clone $eventsQuery)->count();
+        $events = $eventsQuery
+            ->orderByDesc('start')
+            ->orderByDesc('id')
             ->take(10)
             ->get();
 
-        return view('welcome', [
-            'availableAula' => $availableAula,
-            'availableKelas' => $availableKelas,
-            'availableAsrama' => $availableAsrama,
-            'availablePaviliun' => $availablePaviliun,
-            'aulaNotAvailable' => $aulaNotAvailable,
-            'kelasNotAvailable' => $kelasNotAvailable,
-            'asramaNotAvailable' => $asramaNotAvailable,
-            'paviliunNotAvailable' => $paviliunNotAvailable,
-            'aulaStock' => $aulaStock,
-            'kelasStock' => $kelasStock,
-            'asramaStock' => $asramaStock,
-            'paviliunStock' => $paviliunStock,
-            'events' => $events,
-        ]);
+        return [
+            'todayLabel'            => Carbon::parse($today, 'Asia/Jakarta')->locale('id')->translatedFormat('l, d F Y'),
+            'roomStats'             => $roomStats,
+            'todayEventCount'       => $todayEventCount,
+            'events'                => $events,
+            // Pertahankan key lama untuk kompatibilitas backward
+            'aulaStock'             => $roomStats['aula']['stock'],
+            'availableAula'         => $roomStats['aula']['available'],
+            'aulaNotAvailable'      => $roomStats['aula']['occupied'],
+            'kelasStock'            => $roomStats['kelas']['stock'],
+            'availableKelas'        => $roomStats['kelas']['available'],
+            'kelasNotAvailable'     => $roomStats['kelas']['occupied'],
+            'asramaStock'           => $roomStats['asrama']['stock'],
+            'availableAsrama'       => $roomStats['asrama']['available'],
+            'asramaNotAvailable'    => $roomStats['asrama']['occupied'],
+            'paviliunStock'         => $roomStats['paviliun']['stock'],
+            'availablePaviliun'     => $roomStats['paviliun']['available'],
+            'paviliunNotAvailable'  => $roomStats['paviliun']['occupied'],
+            'fasilitasStock'        => $roomStats['fasilitas']['stock'],
+            'availableFasilitas'    => $roomStats['fasilitas']['available'],
+            'fasilitasNotAvailable' => $roomStats['fasilitas']['occupied'],
+        ];
+    }
+
+    public function index()
+    {
+        $today = now('Asia/Jakarta')->toDateString();
+
+        return view('welcome', $this->getTodayDashboardSummary($today));
     }
 
     // tabel kegiatan
@@ -243,22 +235,25 @@ class DashboardController extends Controller
             ];
         }
 
-        // ====== HITUNG HARI TERPESAN ======
+        // ====== HITUNG HARI TERPESAN (clamp ke rentang periode agar transaksi lintas bulan/tahun akurat) ======
+        $pStartStr = $periodStart->toDateString();
+        $pEndStr   = $periodEnd->toDateString();
+
         $counts = Transaction::query()
             ->join('properties', 'properties.id', '=', 'transactions.property_id')
             ->where('transactions.status', 'approved')
-            ->whereDate('transactions.start', '<=', $periodEnd->toDateString())
-            ->whereDate('transactions.end', '>=', $periodStart->toDateString())
+            ->whereDate('transactions.start', '<=', $pEndStr)
+            ->whereDate('transactions.end', '>=', $pStartStr)
             ->selectRaw("
-        LOWER(properties.type) as prop_type,
-        properties.id as property_id,
-        SUM(
-            CASE
-                WHEN transactions.`end` < transactions.`start` THEN 0
-                ELSE DATEDIFF(transactions.`end`, transactions.`start`) + 1
-            END
-        ) as total_days
-    ")
+                LOWER(properties.type) as prop_type,
+                properties.id as property_id,
+                SUM(
+                    CASE
+                        WHEN LEAST(DATE(transactions.`end`), ?) < GREATEST(DATE(transactions.`start`), ?) THEN 0
+                        ELSE DATEDIFF(LEAST(DATE(transactions.`end`), ?), GREATEST(DATE(transactions.`start`), ?)) + 1
+                    END
+                ) as total_days
+            ", [$pEndStr, $pStartStr, $pEndStr, $pStartStr])
             ->groupBy(DB::raw('LOWER(properties.type)'), DB::raw('properties.id'))
             ->get();
 
@@ -274,67 +269,49 @@ class DashboardController extends Controller
 
         foreach ($charts as $k => $v) unset($charts[$k]['ids']);
 
-        // ====== DATA TAMBAHAN ======
-        $items = Transaction::with('properties')
+        // ====== DATA TAMBAHAN & RINGKASAN HARI INI ======
+        $items = Transaction::with('properties:id,name,type')
             ->where('status', 'approved')
             ->latest('start')
             ->take(10)
             ->get();
 
-        $today = now()->toDateString();
+        $today        = now('Asia/Jakarta')->toDateString();
+        $todaySummary = $this->getTodayDashboardSummary($today);
 
-        // === Stock & Tersedia ===
-        $checkAvailable = function ($type) use ($today) {
-            $stock = Properties::where('type', $type)->sum('unit');
-            $notAvail = Transaction::whereHas('properties', fn($q) => $q->where('type', $type))
-                ->where('start', '<=', $today)
-                ->where('end', '>=', $today)
-                ->where('status', 'approved')
-                ->sum('ordered_unit');
-            return [$stock, $stock - $notAvail, $notAvail];
-        };
+        // ====== REKAP PER BULAN / PIVOT (akurat untuk transaksi lintas bulan & lintas tahun) ======
+        $pivotYear  = (int) $request->get('pivot_year', now('Asia/Jakarta')->year);
+        $yearStart  = Carbon::create($pivotYear, 1, 1)->toDateString();
+        $yearEnd    = Carbon::create($pivotYear, 12, 31)->toDateString();
 
-        [$aulaStock, $availableAula, $aulaNotAvailable] = $checkAvailable('aula');
-        [$kelasStock, $availableKelas, $kelasNotAvailable] = $checkAvailable('kelas');
-        [$asramaStock, $availableAsrama, $asramaNotAvailable] = $checkAvailable('asrama');
-        [$paviliunStock, $availablePaviliun, $paviliunNotAvailable] = $checkAvailable('paviliun');
+        $monthCols = [
+            1 => 'jan', 2 => 'feb', 3 => 'mar', 4 => 'apr',
+            5 => 'mei', 6 => 'jun', 7 => 'jul', 8 => 'agu',
+            9 => 'sep', 10 => 'okt', 11 => 'nov', 12 => 'des',
+        ];
 
-        // ====== EVENTS ======
-        $events = Transaction::where('status', 'approved')
-            ->where(function ($q) use ($today) {
-                $q->where('start', '<=', $today)->where('end', '>=', $today);
-            })
-            ->orderBy('start', 'desc')
-            ->take(10)
-            ->get();
+        $selectParts = ['p.name as properti', 'LOWER(p.type) as jenis'];
+        $bindings    = [];
 
-        // ====== REKAP PER BULAN / PIVOT ======
-        $pivotYear = (int) $request->get('pivot_year', now()->year);
+        foreach ($monthCols as $m => $alias) {
+            $mStart = Carbon::create($pivotYear, $m, 1)->toDateString();
+            $mEnd   = Carbon::create($pivotYear, $m, 1)->endOfMonth()->toDateString();
+            $selectParts[] = "COALESCE(SUM(CASE WHEN t.id IS NOT NULL AND LEAST(DATE(t.end), ?) >= GREATEST(DATE(t.start), ?) THEN DATEDIFF(LEAST(DATE(t.end), ?), GREATEST(DATE(t.start), ?)) + 1 ELSE 0 END), 0) as {$alias}";
+            array_push($bindings, $mEnd, $mStart, $mEnd, $mStart);
+        }
+
+        $selectParts[] = 'COALESCE(SUM(CASE WHEN t.id IS NOT NULL AND LEAST(DATE(t.end), ?) >= GREATEST(DATE(t.start), ?) THEN DATEDIFF(LEAST(DATE(t.end), ?), GREATEST(DATE(t.start), ?)) + 1 ELSE 0 END), 0) as total';
+        array_push($bindings, $yearEnd, $yearStart, $yearEnd, $yearStart);
 
         $rekapBulanan = DB::table('properties as p')
-            ->leftJoin('transactions as t', function ($join) use ($pivotYear) {
+            ->leftJoin('transactions as t', function ($join) use ($yearStart, $yearEnd) {
                 $join->on('p.id', '=', 't.property_id')
-                    ->whereYear('t.start', '=', $pivotYear)
-                    ->where('t.status', '=', 'approved');
+                    ->where('t.status', '=', 'approved')
+                    ->whereDate('t.start', '<=', $yearEnd)
+                    ->whereDate('t.end', '>=', $yearStart);
             })
-            ->selectRaw("
-        p.name as properti,
-        LOWER(p.type) as jenis,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=1 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as jan,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=2 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as feb,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=3 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as mar,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=4 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as apr,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=5 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as mei,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=6 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as jun,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=7 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as jul,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=8 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as agu,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=9 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as sep,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=10 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as okt,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=11 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as nov,
-        COALESCE(SUM(CASE WHEN MONTH(t.start)=12 THEN DATEDIFF(t.end,t.start)+1 ELSE 0 END),0) as des,
-        COALESCE(SUM(DATEDIFF(t.end,t.start)+1),0) as total
-    ")
-            ->groupBy('p.name', 'p.type')
+            ->selectRaw(implode(",\n", $selectParts), $bindings)
+            ->groupBy('p.id', 'p.name', 'p.type')
             ->orderBy('p.type')
             ->orderBy('p.name')
             ->get();
@@ -349,11 +326,8 @@ class DashboardController extends Controller
             ]);
         }
 
-
-
-
         // ====== RETURN VIEW ======
-        return view('admin.dashboard', [
+        return view('admin.dashboard', array_merge($todaySummary, [
             'charts'               => $charts,
             'types'                => $typesWanted,
             'periodLabel'          => $periodLabel,
@@ -376,23 +350,10 @@ class DashboardController extends Controller
                 11 => 'Nov',
                 12 => 'Des',
             ],
-            'availableAula'        => $availableAula,
-            'availableKelas'       => $availableKelas,
-            'availableAsrama'      => $availableAsrama,
-            'availablePaviliun'    => $availablePaviliun,
-            'aulaNotAvailable'     => $aulaNotAvailable,
-            'kelasNotAvailable'    => $kelasNotAvailable,
-            'asramaNotAvailable'   => $asramaNotAvailable,
-            'paviliunNotAvailable' => $paviliunNotAvailable,
-            'aulaStock'            => $aulaStock,
-            'kelasStock'           => $kelasStock,
-            'asramaStock'          => $asramaStock,
-            'paviliunStock'        => $paviliunStock,
-            'events'               => $events,
             'items'                => $items,
             'rekapBulanan'         => $rekapBulanan,
             'pivotYear'            => $pivotYear,
-        ]);
+        ]));
     }
 
 
